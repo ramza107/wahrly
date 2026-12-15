@@ -46,9 +46,11 @@ export async function chatWithNova(params: {
       timezone: timeZone,
       weekday: localWeekdayName(currentDate),
       ai_tone: params.aiTone || 'friendly',
+      // Server ignores body is_pro — entitlement is looked up from JWT + DB.
       is_pro: params.isPro === true,
     }),
   })
+  // Note: always send Authorization when available (see caller).
 
   if (!res.ok) {
     const text = await res.text()

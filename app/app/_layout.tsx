@@ -212,6 +212,28 @@ function RootLayout() {
     import('../lib/iap')
       .then((m) => m.syncProEntitlement())
       .catch(() => undefined)
+    import('../lib/spaceSync')
+      .then((m) => m.pullUserSpace())
+      .catch(() => undefined)
+  }, [hydrated, sessionUserId])
+
+  // Debounced cloud backup for Pro spaces (bills / shopping / invest / body).
+  useEffect(() => {
+    if (!hydrated || !sessionUserId) return
+    const unsub = useNovaStore.subscribe((state, prev) => {
+      if (
+        state.bills === prev.bills &&
+        state.shopping === prev.shopping &&
+        state.investments === prev.investments &&
+        state.bodyEntries === prev.bodyEntries
+      ) {
+        return
+      }
+      import('../lib/spaceSync')
+        .then((m) => m.pushUserSpace())
+        .catch(() => undefined)
+    })
+    return unsub
   }, [hydrated, sessionUserId])
 
   // Evening Clear / Morning brief / Bills notification → open ritual or bills

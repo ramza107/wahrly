@@ -499,7 +499,8 @@ export async function sendNovaMessage(message: string): Promise<AIChatResponse> 
         history,
         accessToken,
         aiTone: store.settings.aiTone,
-        isPro: true,
+        // Hint only — server decides Pro from entitlement table.
+        isPro: isPro(),
       })
       consumeChatCredit()
     } catch (e) {

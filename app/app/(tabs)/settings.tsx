@@ -22,7 +22,7 @@ import { colors, fonts, radii, spacing } from '../../constants/theme'
 import { AnalyticsEvents, track } from '../../lib/analytics'
 import { SHIPPED_LANGUAGES, type AppLanguage } from '../../lib/i18n'
 import { deleteCloudAccount } from '../../lib/accountApi'
-import { disconnectGoogle, fetchGoogleStatus, googleConnectUrl } from '../../lib/googleApi'
+import { disconnectGoogle, fetchGoogleConnectUrl, fetchGoogleStatus } from '../../lib/googleApi'
 import {
   ensureNotificationPermissions,
   maskHm,
@@ -341,9 +341,9 @@ export default function SettingsScreen() {
       Alert.alert(tr('settings.googleAlmostTitle'), tr('settings.googleAlmostBody'))
       return
     }
-    const url = googleConnectUrl(userId)
     setGoogleBusy(true)
     try {
+      const url = await fetchGoogleConnectUrl(userId)
       if (Platform.OS === 'web' && typeof window !== 'undefined') {
         window.location.href = url
         return
@@ -365,6 +365,11 @@ export default function SettingsScreen() {
           Alert.alert(tr('settings.google'), tr('settings.googleConnectFail'))
         }
       }
+    } catch (e) {
+      Alert.alert(
+        tr('settings.google'),
+        e instanceof Error ? e.message : tr('settings.googleConnectFail'),
+      )
     } finally {
       setGoogleBusy(false)
     }

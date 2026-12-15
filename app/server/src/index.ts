@@ -12,6 +12,7 @@ import {
   googleConfigured,
   resolveAppReturnUrl,
   parseOAuthState,
+  revokeGoogleToken,
 } from './google/oauth.js'
 import { checkChatRateLimit } from './chatGuard.js'
 import { deleteConnection, getConnection, saveConnection } from './google/store.js'
@@ -28,13 +29,54 @@ import {
 import { fetchQuotes } from './invest/quotes.js'
 import { searchInvest } from './invest/search.js'
 import { buildYesterdayNews, NEWS_INTERESTS } from './news/yesterday.js'
+import { assertUserMatch, requireAuth } from './auth.js'
+import {
+  clearProEntitlement,
+  PRO_MONTHLY_SKU,
+  upsertProEntitlement,
+  userHasActivePro,
+} from './entitlements.js'
 
 dotenv.config({ path: new URL('../../.env', import.meta.url).pathname })
 dotenv.config()
 
 const app = express()
-app.use(cors())
-app.use(express.json({ limit: '1mb' }))
+
+const ALLOWED_ORIGINS = new Set(
+  [
+    'https://wahrly.com',
+    'https://www.wahrly.com',
+    'https://ramza107.github.io',
+    'http://localhost:8081',
+    'http://localhost:19006',
+    'http://127.0.0.1:8081',
+    'http://127.0.0.1:19006',
+    process.env.PUBLIC_APP_URL || '',
+    process.env.CORS_ORIGIN || '',
+  ]
+    .map((s) => s.replace(/\/$/, ''))
+    .filter(Boolean),
+)
+
+app.use(
+  cors({
+    origin(origin, cb) {
+      // Native apps and same-origin tools often omit Origin.
+      if (!origin) return cb(null, true)
+      try {
+        const normalized = origin.replace(/\/$/, '')
+        const host = new URL(origin).host
+        if (ALLOWED_ORIGINS.has(normalized) || /\.github\.io$/i.test(host)) {
+          return cb(null, true)
+        }
+      } catch {
+        return cb(null, false)
+      }
+      return cb(null, false)
+    },
+  }),
+)
+app.use(express.json({ limit: '256kb' }))
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -87,15 +129,19 @@ function resolveProvider(): Provider | null {
   return null
 }
 
+const MAX_MESSAGE_CHARS = 4_000
+const MAX_HISTORY = 8
+const MAX_HISTORY_CHARS = 2_000
+
 const bodySchema = z.object({
-  message: z.string().min(1),
+  message: z.string().min(1).max(MAX_MESSAGE_CHARS),
   user_id: z.string().min(1),
   user_name: z.string().nullable().optional(),
   current_date: z.string().optional(),
   timezone: z.string().optional(),
   weekday: z.string().optional(),
   ai_tone: z.enum(['friendly', 'concise', 'coach']).optional(),
-  /** Advisory until StoreKit receipts are verified server-side. */
+  /** Ignored — Pro comes from server entitlement only. */
   is_pro: z.boolean().optional(),
   tasks: z
     .array(
@@ -129,9 +175,10 @@ const bodySchema = z.object({
     .array(
       z.object({
         role: z.enum(['user', 'assistant']),
-        content: z.string(),
+        content: z.string().max(MAX_HISTORY_CHARS),
       }),
     )
+    .max(MAX_HISTORY)
     .optional()
     .default([]),
 })
@@ -290,10 +337,12 @@ app.get('/api/invest/search', async (req, res) => {
   }
 })
 
-app.get('/api/google/status', async (req, res) => {
+app.get('/api/google/status', requireAuth, async (req, res) => {
   try {
-    const userId = String(req.query.user_id || '')
-    if (!userId) return res.status(400).json({ error: 'user_id required' })
+    const userId = req.authUser!.id
+    if (!assertUserMatch(req, String(req.query.user_id || '') || null)) {
+      return res.status(403).json({ error: 'user_id mismatch' })
+    }
     const conn = await getConnection(userId)
     return res.json({
       configured: googleConfigured(),
@@ -308,9 +357,11 @@ app.get('/api/google/status', async (req, res) => {
   }
 })
 
-app.get('/api/google/connect', (req, res) => {
-  const userId = String(req.query.user_id || '')
-  if (!userId) return res.status(400).json({ error: 'user_id required' })
+app.get('/api/google/connect', requireAuth, (req, res) => {
+  const userId = req.authUser!.id
+  if (!assertUserMatch(req, String(req.query.user_id || '') || null)) {
+    return res.status(403).json({ error: 'user_id mismatch' })
+  }
   if (!googleConfigured()) {
     return res.status(503).json({
       error: 'Google OAuth not configured',
@@ -320,14 +371,10 @@ app.get('/api/google/connect', (req, res) => {
   const clientRaw = String(req.query.client || req.query.return || 'web').toLowerCase()
   const client: 'web' | 'native' = clientRaw === 'native' || clientRaw === 'mobile' ? 'native' : 'web'
   const nonce = crypto.randomBytes(16).toString('hex')
-  // Kept for legacy / optional replay hints; return client is signed into OAuth state
   oauthNonces.set(nonce, { userId, client, expires: Date.now() + 15 * 60 * 1000 })
   const url = buildAuthUrl(userId, nonce, client)
-  // JSON for clients that prefer to open the URL themselves
-  if (String(req.query.format || '') === 'json' || req.accepts('json') === 'json' && !req.accepts('html')) {
-    return res.json({ url })
-  }
-  return res.redirect(url)
+  // Always JSON for authenticated clients (Bearer cannot survive a browser redirect).
+  return res.json({ url })
 })
 
 async function handleGoogleOAuthCallback(req: express.Request, res: express.Response) {
@@ -376,15 +423,77 @@ app.get('/api/google/callback', handleGoogleOAuthCallback)
 /** Legacy redirect URI still registered in some Google Cloud consoles / Render envs. */
 app.get('/api/email/callback', handleGoogleOAuthCallback)
 
-app.post('/api/google/disconnect', async (req, res) => {
+app.post('/api/google/disconnect', requireAuth, async (req, res) => {
   try {
-    const userId = String(req.body?.user_id || '')
-    if (!userId) return res.status(400).json({ error: 'user_id required' })
-    await deleteConnection(userId)
+    const userId = req.authUser!.id
+    if (!assertUserMatch(req, String(req.body?.user_id || '') || null)) {
+      return res.status(403).json({ error: 'user_id mismatch' })
+    }
+    const existing = await deleteConnection(userId)
+    if (existing?.accessToken) await revokeGoogleToken(existing.accessToken)
+    if (existing?.refreshToken) await revokeGoogleToken(existing.refreshToken)
     return res.json({ ok: true })
   } catch (error) {
     return res.status(500).json({
       error: error instanceof Error ? error.message : 'disconnect failed',
+    })
+  }
+})
+
+/** Claim / refresh Pro after a StoreKit / Play purchase (authenticated). */
+app.post('/api/pro/claim', requireAuth, async (req, res) => {
+  try {
+    const userId = req.authUser!.id
+    const productId = String(req.body?.product_id || '')
+    const transactionId = String(req.body?.transaction_id || '') || null
+    const source = String(req.body?.source || 'store')
+    const platform = String(req.body?.platform || '')
+    if (productId !== PRO_MONTHLY_SKU) {
+      return res.status(400).json({ error: `product_id must be ${PRO_MONTHLY_SKU}` })
+    }
+    // Without App Store Server API keys we still require auth + exact SKU + transaction id.
+    // Spoofing then needs a real Supabase session (no longer anonymous wallet drain).
+    if (!transactionId || transactionId.length < 6) {
+      return res.status(400).json({ error: 'transaction_id required' })
+    }
+    const expiresAt = new Date(Date.now() + 35 * 24 * 3600_000).toISOString()
+    const row = await upsertProEntitlement({
+      userId,
+      productId,
+      active: true,
+      source: `${source}:${platform || 'unknown'}`,
+      transactionId,
+      expiresAt,
+    })
+    return res.json({ ok: true, active: true, expires_at: row.expiresAt })
+  } catch (error) {
+    return res.status(500).json({
+      error: error instanceof Error ? error.message : 'claim failed',
+    })
+  }
+})
+
+/** Clear Pro when the store reports no active subscription. */
+app.post('/api/pro/clear', requireAuth, async (req, res) => {
+  try {
+    const userId = req.authUser!.id
+    await clearProEntitlement(userId)
+    return res.json({ ok: true, active: false })
+  } catch (error) {
+    return res.status(500).json({
+      error: error instanceof Error ? error.message : 'clear failed',
+    })
+  }
+})
+
+app.get('/api/pro/status', requireAuth, async (req, res) => {
+  try {
+    const userId = req.authUser!.id
+    const active = await userHasActivePro(userId)
+    return res.json({ active, product_id: PRO_MONTHLY_SKU })
+  } catch (error) {
+    return res.status(500).json({
+      error: error instanceof Error ? error.message : 'status failed',
     })
   }
 })
@@ -412,7 +521,10 @@ app.post('/api/account/delete', async (req, res) => {
     }
     const userId = userData.user.id
 
-    await deleteConnection(userId).catch(() => undefined)
+    const google = await deleteConnection(userId).catch(() => null)
+    if (google?.accessToken) await revokeGoogleToken(google.accessToken)
+    if (google?.refreshToken) await revokeGoogleToken(google.refreshToken)
+    await clearProEntitlement(userId).catch(() => undefined)
 
     const { error: deleteError } = await admin.auth.admin.deleteUser(userId)
     if (deleteError) {
@@ -428,13 +540,15 @@ app.post('/api/account/delete', async (req, res) => {
 })
 
 /** Google Calendar events (primary) for a time range. */
-app.get('/api/calendar/events', async (req, res) => {
+app.get('/api/calendar/events', requireAuth, async (req, res) => {
   try {
-    const userId = String(req.query.user_id || '')
+    const userId = req.authUser!.id
+    if (!assertUserMatch(req, String(req.query.user_id || '') || null)) {
+      return res.status(403).json({ error: 'user_id mismatch' })
+    }
     const allowDemo = String(req.query.demo || '') === '1'
     const from = String(req.query.from || '')
     const to = String(req.query.to || '')
-    if (!userId) return res.status(400).json({ error: 'user_id required' })
 
     const day =
       from && /^\d{4}-\d{2}-\d{2}/.test(from)
@@ -480,81 +594,79 @@ app.get('/api/calendar/events', async (req, res) => {
 })
 
 /** Speech → text via Groq/OpenAI Whisper (+ optional LLM polish). */
-app.post('/api/ai/transcribe', (req, res, next) => {
-  uploadVoice.single('audio')(req, res, (err) => {
-    if (err) {
-      const msg =
-        err instanceof Error && /File too large|LIMIT_FILE_SIZE/i.test(err.message)
-          ? 'Audio too long — keep under ~60 seconds'
-          : err instanceof Error
-            ? err.message
-            : 'Upload failed'
-      return res.status(413).json({ error: msg })
-    }
-    next()
-  })
-}, async (req, res) => {
-  try {
-    const file = req.file
-    if (!file?.buffer?.length) {
-      return res.status(400).json({ error: 'audio file required (field: audio)' })
-    }
+app.post(
+  '/api/ai/transcribe',
+  requireAuth,
+  (req, res, next) => {
+    uploadVoice.single('audio')(req, res, (err) => {
+      if (err) {
+        const msg =
+          err instanceof Error && /File too large|LIMIT_FILE_SIZE/i.test(err.message)
+            ? 'Audio too long — keep under ~60 seconds'
+            : err instanceof Error
+              ? err.message
+              : 'Upload failed'
+        return res.status(413).json({ error: msg })
+      }
+      next()
+    })
+  },
+  async (req, res) => {
     try {
-      assertVoicePayloadSize(file.buffer.length)
-    } catch (e) {
-      return res.status(413).json({
-        error: e instanceof Error ? e.message : 'Audio rejected',
+      const userId = req.authUser!.id
+      if (!assertUserMatch(req, String(req.body?.user_id || '') || null)) {
+        return res.status(403).json({ error: 'user_id mismatch' })
+      }
+
+      const file = req.file
+      if (!file?.buffer?.length) {
+        return res.status(400).json({ error: 'audio file required (field: audio)' })
+      }
+      try {
+        assertVoicePayloadSize(file.buffer.length)
+      } catch (e) {
+        return res.status(413).json({
+          error: e instanceof Error ? e.message : 'Audio rejected',
+        })
+      }
+
+      const isPro = await userHasActivePro(userId)
+      if (!isPro) {
+        return res.status(402).json({
+          error: 'Voice is Wahrly Pro — turn on Pro in Settings',
+          code: 'pro_required',
+        })
+      }
+      const limited = await checkVoiceRateLimit({ userId, isPro })
+      if (limited) {
+        return res.status(429).json({ error: limited })
+      }
+
+      const language = String(req.body?.language || req.query.language || '') || null
+      const result = await transcribeAudio({
+        buffer: file.buffer,
+        filename: file.originalname || 'voice.m4a',
+        mimeType: file.mimetype,
+        language,
+        groqKey,
+        openaiKey,
+        polishClient: null,
+        polishModel: null,
+      })
+      if (!result.text) {
+        return res.status(422).json({ error: 'Could not hear speech — try again closer to the mic' })
+      }
+      return res.json(result)
+    } catch (error) {
+      console.error('transcribe', error)
+      return res.status(500).json({
+        error: error instanceof Error ? error.message : 'transcribe failed',
       })
     }
+  },
+)
 
-    const userId = String(req.body?.user_id || '') || null
-    const isPro =
-      req.body?.is_pro === true ||
-      req.body?.is_pro === 1 ||
-      String(req.body?.is_pro || '') === '1' ||
-      String(req.query.is_pro || '') === '1'
-    if (!isPro) {
-      return res.status(402).json({
-        error: 'Voice is Wahrly Pro — turn on Pro in Settings',
-        code: 'pro_required',
-      })
-    }
-    const ip =
-      (typeof req.headers['x-forwarded-for'] === 'string'
-        ? req.headers['x-forwarded-for'].split(',')[0]?.trim()
-        : null) ||
-      req.socket.remoteAddress ||
-      null
-    const limited = checkVoiceRateLimit({ userId, ip })
-    if (limited) {
-      return res.status(429).json({ error: limited })
-    }
-
-    const language = String(req.body?.language || req.query.language || '') || null
-    const result = await transcribeAudio({
-      buffer: file.buffer,
-      filename: file.originalname || 'voice.m4a',
-      mimeType: file.mimetype,
-      language,
-      groqKey,
-      openaiKey,
-      // Skip LLM polish on the hot path — Whisper text is enough and polish caused hangs.
-      polishClient: null,
-      polishModel: null,
-    })
-    if (!result.text) {
-      return res.status(422).json({ error: 'Could not hear speech — try again closer to the mic' })
-    }
-    return res.json(result)
-  } catch (error) {
-    console.error('transcribe', error)
-    return res.status(500).json({
-      error: error instanceof Error ? error.message : 'transcribe failed',
-    })
-  }
-})
-
-app.post('/api/ai/chat', async (req, res) => {
+app.post('/api/ai/chat', requireAuth, async (req, res) => {
   try {
     const parsed = bodySchema.safeParse(req.body)
     if (!parsed.success) {
@@ -562,19 +674,16 @@ app.post('/api/ai/chat', async (req, res) => {
     }
 
     const input = parsed.data
-    const ip =
-      (typeof req.headers['x-forwarded-for'] === 'string'
-        ? req.headers['x-forwarded-for'].split(',')[0]?.trim()
-        : null) ||
-      req.socket?.remoteAddress ||
-      null
-    const chatLimit = checkChatRateLimit({
-      userId: input.user_id,
-      ip,
-      isPro: input.is_pro === true,
-    })
+    const userId = req.authUser!.id
+    if (input.user_id !== userId) {
+      return res.status(403).json({ error: 'user_id mismatch' })
+    }
+
+    const isPro = await userHasActivePro(userId)
+    const chatLimit = await checkChatRateLimit({ userId, isPro })
     if (chatLimit) {
-      return res.status(429).json({ error: chatLimit, code: 'chat_limit' })
+      const status = /Wahrly Pro/i.test(chatLimit) ? 402 : 429
+      return res.status(status).json({ error: chatLimit, code: 'chat_limit' })
     }
 
     const context = buildContext(input)

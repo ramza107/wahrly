@@ -135,6 +135,12 @@ export default function PrivacyScreen() {
               We do not sell your personal information. We share data only with processors needed to
               run Wahrly (hosting, auth, AI APIs) under their terms, or when required by law.
             </P>
+            <P>
+              When optional crash reporting or product analytics are enabled, Wahrly may send
+              diagnostic events to Sentry (errors / crashes) and/or PostHog (product analytics). Those
+              tools may receive device metadata and, if you are signed in, your account email. They
+              stay off until API keys are configured.
+            </P>
 
             <H>8. Security</H>
             <P>

@@ -1,6 +1,7 @@
 import Constants from 'expo-constants'
 import { Platform } from 'react-native'
 import { apiUrl } from './api'
+import { authHeaders } from './authHeaders'
 
 const extra = Constants.expoConfig?.extra ?? {}
 
@@ -22,7 +23,28 @@ export function friendlyApiError(raw: string, fallback: string): string {
   return text
 }
 
-/** Google Calendar OAuth connect URL. */
+/**
+ * Ask the API for a signed Google OAuth URL (requires Bearer).
+ * Do not open `/api/google/connect?user_id=` unauthenticated anymore.
+ */
+export async function fetchGoogleConnectUrl(userId: string): Promise<string> {
+  const client = Platform.OS === 'web' ? 'web' : 'native'
+  const headers = await authHeaders()
+  if (!headers.Authorization) throw new Error('Sign in required to connect Google')
+  const res = await fetch(
+    `${apiUrl}/api/google/connect?user_id=${encodeURIComponent(userId)}&client=${client}`,
+    { headers },
+  )
+  if (!res.ok) {
+    const text = await res.text()
+    throw new Error(friendlyApiError(text, `Couldn’t start Google connect (${res.status})`))
+  }
+  const json = (await res.json()) as { url?: string }
+  if (!json.url) throw new Error('Google connect URL missing')
+  return json.url
+}
+
+/** @deprecated Use fetchGoogleConnectUrl — connect now requires auth. */
 export function googleConnectUrl(userId: string) {
   const client = Platform.OS === 'web' ? 'web' : 'native'
   return `${apiUrl}/api/google/connect?user_id=${encodeURIComponent(userId)}&client=${client}`
@@ -34,7 +56,13 @@ export async function fetchGoogleStatus(userId: string): Promise<{
   email: string | null
   provider: string | null
 }> {
-  const res = await fetch(`${apiUrl}/api/google/status?user_id=${encodeURIComponent(userId)}`)
+  const headers = await authHeaders()
+  if (!headers.Authorization) {
+    return { configured: false, connected: false, email: null, provider: null }
+  }
+  const res = await fetch(`${apiUrl}/api/google/status?user_id=${encodeURIComponent(userId)}`, {
+    headers,
+  })
   if (!res.ok) {
     return { configured: false, connected: false, email: null, provider: null }
   }
@@ -42,9 +70,10 @@ export async function fetchGoogleStatus(userId: string): Promise<{
 }
 
 export async function disconnectGoogle(userId: string): Promise<void> {
+  const headers = await authHeaders()
   const res = await fetch(`${apiUrl}/api/google/disconnect`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', ...headers },
     body: JSON.stringify({ user_id: userId }),
   })
   if (!res.ok) {
@@ -57,11 +86,12 @@ export async function fetchCalendarEvents(
   userId: string,
   opts?: { from?: string; to?: string; demo?: boolean },
 ): Promise<import('../types').CalendarDigest> {
+  const headers = await authHeaders()
   const q = new URLSearchParams({ user_id: userId })
   if (opts?.from) q.set('from', opts.from)
   if (opts?.to) q.set('to', opts.to)
   if (opts?.demo) q.set('demo', '1')
-  const res = await fetch(`${apiUrl}/api/calendar/events?${q.toString()}`)
+  const res = await fetch(`${apiUrl}/api/calendar/events?${q.toString()}`, { headers })
   if (!res.ok) {
     const text = await res.text()
     throw new Error(friendlyApiError(text, `Couldn’t load calendar (${res.status})`))

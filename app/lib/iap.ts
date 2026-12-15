@@ -6,10 +6,47 @@
  */
 
 import { Platform } from 'react-native'
+import { apiUrl } from './api'
+import { authHeaders } from './authHeaders'
 import { useNovaStore } from './store'
 
 /** Monthly Pro subscription SKU (create in App Store Connect + Play Console). */
 export const PRO_MONTHLY_SKU = 'com.wahrly.assistant.pro.monthly'
+
+async function claimProOnServer(transactionId: string): Promise<void> {
+  const headers = await authHeaders()
+  if (!headers.Authorization) return
+  await fetch(`${apiUrl}/api/pro/claim`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({
+      product_id: PRO_MONTHLY_SKU,
+      transaction_id: transactionId,
+      source: 'iap',
+      platform: Platform.OS,
+    }),
+  }).catch(() => undefined)
+}
+
+async function clearProOnServer(): Promise<void> {
+  const headers = await authHeaders()
+  if (!headers.Authorization) return
+  await fetch(`${apiUrl}/api/pro/clear`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...headers },
+    body: JSON.stringify({}),
+  }).catch(() => undefined)
+}
+
+function transactionIdFromPurchase(purchase: {
+  transactionId?: string | null
+  id?: string | null
+  purchaseToken?: string | null
+}): string {
+  return String(
+    purchase.transactionId || purchase.id || purchase.purchaseToken || `local-${Date.now()}`,
+  )
+}
 
 export type IapResult =
   | { ok: true; source: 'purchase' | 'restore' | 'active' }
@@ -141,11 +178,20 @@ export async function purchasePro(): Promise<IapResult> {
     }
 
     const unsubOk = iap.purchaseUpdatedListener(async (purchase) => {
+      const tx = transactionIdFromPurchase(purchase as { transactionId?: string })
+      if (
+        (purchase as { productId?: string }).productId &&
+        (purchase as { productId?: string }).productId !== PRO_MONTHLY_SKU
+      ) {
+        finish({ ok: false, reason: 'Unexpected product — Pro monthly only.' })
+        return
+      }
       try {
         await iap.finishTransaction({ purchase, isConsumable: false })
       } catch {
-        /* still unlock locally; server verify comes later */
+        /* still claim on server */
       }
+      await claimProOnServer(tx)
       setProUnlocked(true)
       finish({ ok: true, source: 'purchase' })
     })
@@ -204,6 +250,8 @@ export async function restorePro(): Promise<IapResult> {
   try {
     const active = await iap.getActiveSubscriptions([PRO_MONTHLY_SKU])
     if (active?.length) {
+      const first = active[0] as { transactionId?: string; id?: string }
+      await claimProOnServer(transactionIdFromPurchase(first))
       setProUnlocked(true)
       return { ok: true, source: 'active' }
     }
@@ -224,6 +272,7 @@ export async function restorePro(): Promise<IapResult> {
       } catch {
         /* ignore */
       }
+      await claimProOnServer(transactionIdFromPurchase(hit as { transactionId?: string }))
       setProUnlocked(true)
       return { ok: true, source: 'restore' }
     }
@@ -242,11 +291,14 @@ export async function syncProEntitlement(): Promise<void> {
   if (Platform.OS === 'web') return
   try {
     const result = await restorePro()
-    if (!result.ok && useNovaStore.getState().settings.isPro) {
-      // Keep local unlock if restore failed transiently (offline).
-      return
+    if (result.ok) return
+    // Only revoke when the store explicitly says there is no purchase.
+    // Keep local Pro on transient / offline failures.
+    if (/No Pro purchase found/i.test(result.reason)) {
+      setProUnlocked(false)
+      await clearProOnServer()
     }
   } catch {
-    /* ignore */
+    /* ignore — offline; do not clear Pro */
   }
 }
