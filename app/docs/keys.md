@@ -36,3 +36,8 @@ Secrets stay on Render (`render.yaml` / dashboard). Never put these in EAS or th
 - `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` (Calendar OAuth)
 
 Health check: `https://threeproxy-x9bi.onrender.com/health`
+
+`SUPABASE_SERVICE_ROLE_KEY` is **required** for JWT auth on AI / Google / Pro routes.
+
+After deploy, run the SQL migration: [`supabase/migrations/20261215_security.sql`](../supabase/migrations/20261215_security.sql).  
+Details: [`security-hardening.md`](security-hardening.md).

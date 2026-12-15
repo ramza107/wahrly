@@ -43,7 +43,19 @@ export function resolveAppReturnUrl(client: 'web' | 'native' = 'web') {
 }
 
 function oauthStateSecret() {
-  return process.env.GOOGLE_CLIENT_SECRET || process.env.OAUTH_STATE_SECRET || 'wahrly-dev-oauth'
+  const secret = process.env.OAUTH_STATE_SECRET || process.env.GOOGLE_CLIENT_SECRET || ''
+  if (!secret || secret.includes('your-google')) {
+    // Dev-only fallback — production must set GOOGLE_CLIENT_SECRET / OAUTH_STATE_SECRET.
+    return 'wahrly-dev-oauth'
+  }
+  return secret
+}
+
+function safeEqualB64(a: string, b: string): boolean {
+  const ba = Buffer.from(a)
+  const bb = Buffer.from(b)
+  if (ba.length !== bb.length) return false
+  return crypto.timingSafeEqual(ba, bb)
 }
 
 /** Signed OAuth state — survives Render cold starts (no in-memory nonce required). */
@@ -72,33 +84,46 @@ export function buildAuthUrl(userId: string, _stateNonce: string, client: 'web' 
   return `${AUTH_URL}?${params.toString()}`
 }
 
+/**
+ * Parse signed OAuth state only.
+ * Legacy unsigned base64 JSON states are rejected (account-linking IDOR).
+ */
 export function parseOAuthState(
   state: string,
 ): { userId: string; nonce: string; client: 'web' | 'native' } | null {
   try {
-    if (state.includes('.')) {
-      const [body, sig] = state.split('.')
-      if (!body || !sig) return null
-      const expect = crypto.createHmac('sha256', oauthStateSecret()).update(body).digest('base64url')
-      if (sig !== expect) return null
-      const raw = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'))
-      if (!raw?.userId || !raw?.exp || Number(raw.exp) < Date.now()) return null
-      const client: 'web' | 'native' =
-        raw.client === 'native' || raw.client === 'mobile' ? 'native' : 'web'
-      return {
-        userId: String(raw.userId),
-        nonce: String(raw.n || ''),
-        client,
-      }
-    }
-
-    const raw = JSON.parse(Buffer.from(state, 'base64url').toString('utf8'))
-    if (!raw?.userId || !raw?.nonce) return null
+    const dot = state.indexOf('.')
+    if (dot <= 0 || dot === state.length - 1) return null
+    const body = state.slice(0, dot)
+    const sig = state.slice(dot + 1)
+    if (!body || !sig || sig.includes('.')) return null
+    const expect = crypto.createHmac('sha256', oauthStateSecret()).update(body).digest('base64url')
+    if (!safeEqualB64(sig, expect)) return null
+    const raw = JSON.parse(Buffer.from(body, 'base64url').toString('utf8'))
+    if (!raw?.userId || !raw?.exp || Number(raw.exp) < Date.now()) return null
     const client: 'web' | 'native' =
       raw.client === 'native' || raw.client === 'mobile' ? 'native' : 'web'
-    return { userId: String(raw.userId), nonce: String(raw.nonce), client }
+    return {
+      userId: String(raw.userId),
+      nonce: String(raw.n || ''),
+      client,
+    }
   } catch {
     return null
+  }
+}
+
+/** Revoke an access or refresh token at Google (best-effort). */
+export async function revokeGoogleToken(token: string): Promise<void> {
+  if (!token) return
+  try {
+    await fetch('https://oauth2.googleapis.com/revoke', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ token }),
+    })
+  } catch {
+    // ignore — local delete still proceeds
   }
 }
 

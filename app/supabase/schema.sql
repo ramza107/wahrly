@@ -1,5 +1,6 @@
--- NOVA Supabase schema + Row Level Security
--- Run this in the Supabase SQL editor.
+-- Wahrly Supabase schema + Row Level Security
+-- Run this in the Supabase SQL editor (full apply on new projects).
+-- Existing projects: also run migrations/20261215_security.sql
 
 create extension if not exists "pgcrypto";
 
@@ -101,10 +102,10 @@ create trigger tasks_set_updated_at
   before update on public.tasks
   for each row execute procedure public.set_updated_at();
 
--- Gmail OAuth tokens for morning inbox digest (server writes via service role)
+-- Google Calendar OAuth tokens (server writes via service role only)
 create table if not exists public.email_connections (
   user_id uuid primary key references public.users (id) on delete cascade,
-  provider text not null default 'gmail' check (provider in ('gmail')),
+  provider text not null default 'google' check (provider in ('google', 'gmail')),
   email text not null,
   access_token text not null,
   refresh_token text not null,
@@ -114,19 +115,30 @@ create table if not exists public.email_connections (
 
 alter table public.email_connections enable row level security;
 
--- Users can see connection status (not tokens) via a view if needed later.
--- Tokens are only accessed by the AI server with the service role key.
+-- Clients must NOT read raw tokens. Drop any broad select policy.
 drop policy if exists "Users can read own email connection meta" on public.email_connections;
-create policy "Users can read own email connection meta"
-  on public.email_connections for select
-  using (auth.uid() = user_id);
+drop policy if exists "Users can delete own email connection" on public.email_connections;
+
+-- Meta view without secrets (for optional client status UI)
+create or replace view public.email_connections_meta
+with (security_invoker = true)
+as
+select
+  user_id,
+  provider,
+  email,
+  expiry_date,
+  updated_at
+from public.email_connections;
+
+grant select on public.email_connections_meta to authenticated;
 
 drop policy if exists "Users can delete own email connection" on public.email_connections;
 create policy "Users can delete own email connection"
   on public.email_connections for delete
   using (auth.uid() = user_id);
 
--- Expo push tokens for meeting alerts when the app is closed (server / service role)
+-- Expo push tokens
 create table if not exists public.push_tokens (
   user_id uuid primary key references public.users (id) on delete cascade,
   token text not null,
@@ -134,3 +146,51 @@ create table if not exists public.push_tokens (
 );
 
 alter table public.push_tokens enable row level security;
+
+-- Server-side Pro entitlement (never trust client is_pro)
+create table if not exists public.pro_entitlements (
+  user_id uuid primary key references public.users (id) on delete cascade,
+  product_id text not null,
+  active boolean not null default false,
+  source text not null default 'store',
+  transaction_id text,
+  expires_at timestamptz,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.pro_entitlements enable row level security;
+
+drop policy if exists "Users read own pro entitlement" on public.pro_entitlements;
+create policy "Users read own pro entitlement"
+  on public.pro_entitlements for select
+  using (auth.uid() = user_id);
+
+-- Durable AI usage counters (service role writes)
+create table if not exists public.api_usage_daily (
+  user_id uuid not null references public.users (id) on delete cascade,
+  day date not null,
+  chat_count int not null default 0,
+  voice_count int not null default 0,
+  updated_at timestamptz not null default now(),
+  primary key (user_id, day)
+);
+
+alter table public.api_usage_daily enable row level security;
+
+-- Pro spaces cloud backup (bills / shopping / invest / body)
+create table if not exists public.user_space (
+  user_id uuid primary key references public.users (id) on delete cascade,
+  bills jsonb not null default '[]'::jsonb,
+  shopping jsonb not null default '[]'::jsonb,
+  investments jsonb not null default '[]'::jsonb,
+  body_entries jsonb not null default '[]'::jsonb,
+  updated_at timestamptz not null default now()
+);
+
+alter table public.user_space enable row level security;
+
+drop policy if exists "Users manage own space" on public.user_space;
+create policy "Users manage own space"
+  on public.user_space for all
+  using (auth.uid() = user_id)
+  with check (auth.uid() = user_id);

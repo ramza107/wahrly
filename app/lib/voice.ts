@@ -346,11 +346,15 @@ export async function transcribeVoice(
     localAbort.signal.addEventListener('abort', () => clearTimeout(timer))
   })
 
+  const { authHeaders } = await import('./authHeaders')
+  const headers = await authHeaders()
+  if (!headers.Authorization) {
+    throw new Error('Sign in required for voice')
+  }
+
   const extraParams: Record<string, string> = {}
   if (opts?.language) extraParams.language = opts.language
   if (opts?.userId) extraParams.user_id = opts.userId
-  // Voice/Whisper is Pro-only on the server.
-  extraParams.is_pro = '1'
 
   try {
     await wakeTranscribeServer(localAbort.signal)
@@ -369,7 +373,12 @@ export async function transcribeVoice(
       for (const [k, v] of Object.entries(extraParams)) form.append(k, v)
 
       const res = await Promise.race([
-        fetch(url, { method: 'POST', body: form, signal: localAbort.signal }),
+        fetch(url, {
+          method: 'POST',
+          body: form,
+          signal: localAbort.signal,
+          headers,
+        }),
         timedOut,
       ])
       if (!res.ok) {
@@ -401,6 +410,7 @@ export async function transcribeVoice(
       fieldName: 'audio',
       mimeType: recording.mimeType,
       parameters: extraParams,
+      headers,
     }) as UploadTaskLike
     activeUploadTask = task
 

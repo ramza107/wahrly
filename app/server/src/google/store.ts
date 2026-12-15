@@ -22,9 +22,11 @@ export async function saveConnection(conn: GoogleConnection): Promise<void> {
   await saveToSupabase(conn)
 }
 
-export async function deleteConnection(userId: string): Promise<void> {
+export async function deleteConnection(userId: string): Promise<GoogleConnection | null> {
+  const existing = (await getFromSupabase(userId)) || memory.get(userId) || null
   memory.delete(userId)
   await deleteFromSupabase(userId)
+  return existing
 }
 
 async function getSupabaseAdmin() {
@@ -43,9 +45,10 @@ async function getFromSupabase(userId: string): Promise<GoogleConnection | null>
       .eq('user_id', userId)
       .maybeSingle()
     if (error || !data) return null
+    const provider = data.provider === 'google' || data.provider === 'gmail' ? 'google' : 'google'
     return {
       userId: data.user_id,
-      provider: 'google',
+      provider,
       email: data.email,
       accessToken: data.access_token,
       refreshToken: data.refresh_token,
@@ -58,23 +61,26 @@ async function getFromSupabase(userId: string): Promise<GoogleConnection | null>
 }
 
 async function saveToSupabase(conn: GoogleConnection): Promise<void> {
-  try {
-    const sb = await getSupabaseAdmin()
-    if (!sb) return
-    await sb.from('email_connections').upsert(
-      {
-        user_id: conn.userId,
-        provider: 'google',
-        email: conn.email,
-        access_token: conn.accessToken,
-        refresh_token: conn.refreshToken,
-        expiry_date: conn.expiryDate,
-        updated_at: conn.updatedAt,
-      },
-      { onConflict: 'user_id' },
-    )
-  } catch (e) {
-    console.warn('google_connections upsert skipped:', e)
+  const sb = await getSupabaseAdmin()
+  if (!sb) {
+    console.warn('google_connections: Supabase admin missing — token kept in memory only')
+    return
+  }
+  const { error } = await sb.from('email_connections').upsert(
+    {
+      user_id: conn.userId,
+      provider: 'google',
+      email: conn.email,
+      access_token: conn.accessToken,
+      refresh_token: conn.refreshToken,
+      expiry_date: conn.expiryDate,
+      updated_at: conn.updatedAt,
+    },
+    { onConflict: 'user_id' },
+  )
+  if (error) {
+    // Surface schema mismatches (e.g. provider check still only allows 'gmail').
+    throw new Error(`email_connections upsert failed: ${error.message}`)
   }
 }
 
@@ -82,8 +88,11 @@ async function deleteFromSupabase(userId: string): Promise<void> {
   try {
     const sb = await getSupabaseAdmin()
     if (!sb) return
-    await sb.from('email_connections').delete().eq('user_id', userId)
-  } catch {
-    // ignore
+    const { error } = await sb.from('email_connections').delete().eq('user_id', userId)
+    if (error) {
+      console.warn('email_connections delete failed:', error.message)
+    }
+  } catch (e) {
+    console.warn('email_connections delete error:', e)
   }
 }
