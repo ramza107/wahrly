@@ -119,19 +119,8 @@ alter table public.email_connections enable row level security;
 drop policy if exists "Users can read own email connection meta" on public.email_connections;
 drop policy if exists "Users can delete own email connection" on public.email_connections;
 
--- Meta view without secrets (for optional client status UI)
-create or replace view public.email_connections_meta
-with (security_invoker = true)
-as
-select
-  user_id,
-  provider,
-  email,
-  expiry_date,
-  updated_at
-from public.email_connections;
-
-grant select on public.email_connections_meta to authenticated;
+-- Unused meta view removed: Calendar status comes from the API, not this table.
+drop view if exists public.email_connections_meta;
 
 drop policy if exists "Users can delete own email connection" on public.email_connections;
 create policy "Users can delete own email connection"

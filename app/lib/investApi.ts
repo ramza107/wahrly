@@ -216,7 +216,9 @@ export async function searchInvestSymbols(query: string): Promise<InvestSearchHi
   const local = searchLocalCatalog(q, 12)
   try {
     const params = new URLSearchParams({ q })
-    const res = await fetch(`${apiUrl}/api/invest/search?${params.toString()}`)
+    const { authHeaders } = await import('./authHeaders')
+    const headers = await authHeaders()
+    const res = await fetch(`${apiUrl}/api/invest/search?${params.toString()}`, { headers })
     if (res.ok) {
       const data = (await res.json()) as { results?: InvestSearchHit[] }
       const remote = Array.isArray(data.results) ? data.results : []
@@ -318,7 +320,9 @@ export async function fetchInvestQuotes(symbols: string[]): Promise<{
 
   try {
     const q = new URLSearchParams({ symbols: unique.join(',') })
-    const res = await fetch(`${apiUrl}/api/invest/quotes?${q.toString()}`)
+    const { authHeaders } = await import('./authHeaders')
+    const headers = await authHeaders()
+    const res = await fetch(`${apiUrl}/api/invest/quotes?${q.toString()}`, { headers })
     if (res.ok) {
       const data = (await res.json()) as { quotes?: InvestQuote[]; demo?: boolean }
       quotes = Array.isArray(data.quotes) ? data.quotes : []

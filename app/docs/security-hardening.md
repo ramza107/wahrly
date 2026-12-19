@@ -2,33 +2,33 @@
 
 ## Apply on Supabase (required)
 
-Run in the SQL editor:
-
-[`supabase/migrations/20261215_security.sql`](../supabase/migrations/20261215_security.sql)
-
-This:
-
-- Allows `provider = 'google'` on `email_connections`
-- Removes client SELECT of raw OAuth tokens
-- Adds `pro_entitlements`, `api_usage_daily`, `user_space`
+1. [`supabase/migrations/20261215_security.sql`](../supabase/migrations/20261215_security.sql)
+2. [`supabase/migrations/20261219_followup.sql`](../supabase/migrations/20261219_followup.sql)
 
 ## Server behavior
 
-- All `/api/google/*` (except OAuth callback), `/api/calendar/events`, `/api/ai/*`, `/api/pro/*` require `Authorization: Bearer <supabase_jwt>`
-- `user_id` in body/query must match JWT `sub`
-- Cloud chat / voice Pro is decided only from `pro_entitlements` — request `is_pro` is ignored
-- OAuth `state` must be HMAC-signed; legacy unsigned state is rejected
-- Google disconnect revokes tokens at Google
-- Rate limits key by authenticated `user_id` (Supabase counters when configured)
+- JWT on Google / calendar / AI / Pro / news / invest
+- Pro only from `pro_entitlements` after **store verification**
+- `/api/pro/claim` calls App Store Server API (iOS) or Play Developer API (Android)
+- Production will not start without `OAUTH_STATE_SECRET` or `GOOGLE_CLIENT_SECRET`
+- News / invest require Pro + per-user rate limit
+
+## Render secrets for Pro verify
+
+- `APPLE_IAP_ISSUER_ID`, `APPLE_IAP_KEY_ID`, `APPLE_IAP_PRIVATE_KEY` (App Store Connect In-App Purchase key)
+- `GOOGLE_PLAY_SERVICE_ACCOUNT_JSON` (Play Console API access)
+
+Without these, production claim returns **503** and does not grant Pro.
 
 ## Client
 
-- After IAP / restore → `POST /api/pro/claim`
-- Store says no purchase → clear local Pro + `POST /api/pro/clear`
-- Pro spaces (bills / shopping / invest / body) sync via Supabase `user_space`
+- UI Pro unlocks only after `/api/pro/claim` and `/api/pro/status` succeed
+- `user_space` push is debounced and waits for the first pull; newer local edits are not overwritten by a stale backup
 
-## Still recommended later
+## Git history
 
-- App Store Server API / Play Developer API cryptographic receipt verify (claim currently requires auth + exact SKU + transaction id)
-- Redis for multi-instance rate limits
-- Deduplicate `localAI` / `sanitizeActions` client↔server
+The deleted root `proxy` script contained `3proxypas`. Removing the file does not erase git history. If that password was ever used on a live 3proxy host, rotate it. Rewriting public history is a separate owner action.
+
+## Still later
+
+- Deduplicate diverged `localAI` / sanitize client↔server (quality, not a gate)

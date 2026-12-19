@@ -1,6 +1,7 @@
 import type { NewsInterest, NewsItem, YesterdayNewsDigest } from '../types'
 import { defaultNewsInterests, normalizeNewsInterests } from '../types'
 import { apiUrl } from './api'
+import { authHeaders } from './authHeaders'
 import { deviceTimeZone } from './localDate'
 
 const PER_SECTION = 8
@@ -62,7 +63,8 @@ export async function fetchYesterdayNews(params: {
         lang: language,
       })
       if (params.refresh) q.set('refresh', '1')
-      const res = await fetch(`${apiUrl}/api/news/yesterday?${q.toString()}`)
+      const headers = await authHeaders()
+      const res = await fetch(`${apiUrl}/api/news/yesterday?${q.toString()}`, { headers })
       if (res.ok) {
         const data = (await res.json()) as YesterdayNewsDigest
         const items = (Array.isArray(data.items) ? data.items : [])

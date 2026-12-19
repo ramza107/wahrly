@@ -51,7 +51,7 @@ async function searchYahoo(query: string, limit = 12): Promise<InvestSearchResul
           source: 'yahoo' as const,
         }
       })
-      .filter((x): x is InvestSearchResult => Boolean(x))
+      .filter((x): x is NonNullable<typeof x> => x != null)
       .slice(0, limit)
   } catch {
     return []
@@ -90,7 +90,7 @@ export async function searchInvest(query: string): Promise<InvestSearchResult[]>
 
   const yahoo = await searchYahoo(q, 12)
   const seen = new Set(catalog.map((h) => h.symbol.toUpperCase()))
-  const merged = [...catalog]
+  const merged: InvestSearchResult[] = [...catalog]
   for (const hit of yahoo) {
     const key = hit.symbol.toUpperCase()
     if (seen.has(key)) continue

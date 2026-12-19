@@ -1,4 +1,7 @@
-import type { AIChatResponse, Dow, Priority, TaskRecurrence } from '../../types'
+type Priority = 'low' | 'medium' | 'high'
+type Dow = 0 | 1 | 2 | 3 | 4 | 5 | 6
+type TaskRecurrence = { freq: 'daily' | 'weekly'; days?: number[] }
+type AIChatResponse = { reply: string; actions: unknown[] }
 
 type TaskLike = {
   id: string
