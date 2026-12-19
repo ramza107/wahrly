@@ -13,19 +13,57 @@ import { useNovaStore } from './store'
 /** Monthly Pro subscription SKU (create in App Store Connect + Play Console). */
 export const PRO_MONTHLY_SKU = 'com.wahrly.assistant.pro.monthly'
 
-async function claimProOnServer(transactionId: string): Promise<void> {
+async function serverProActive(): Promise<boolean> {
   const headers = await authHeaders()
-  if (!headers.Authorization) return
-  await fetch(`${apiUrl}/api/pro/claim`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', ...headers },
-    body: JSON.stringify({
-      product_id: PRO_MONTHLY_SKU,
-      transaction_id: transactionId,
-      source: 'iap',
-      platform: Platform.OS,
-    }),
-  }).catch(() => undefined)
+  if (!headers.Authorization) return false
+  try {
+    const res = await fetch(`${apiUrl}/api/pro/status`, { headers })
+    if (!res.ok) return false
+    const json = (await res.json()) as { active?: boolean }
+    return json.active === true
+  } catch {
+    return false
+  }
+}
+
+async function claimProOnServer(
+  transactionId: string,
+  purchaseToken?: string | null,
+): Promise<boolean> {
+  const headers = await authHeaders()
+  if (!headers.Authorization) return false
+  try {
+    const res = await fetch(`${apiUrl}/api/pro/claim`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...headers },
+      body: JSON.stringify({
+        product_id: PRO_MONTHLY_SKU,
+        transaction_id: transactionId,
+        purchase_token: purchaseToken || undefined,
+        source: 'iap',
+        platform: Platform.OS,
+      }),
+    })
+    if (!res.ok) return false
+    const json = (await res.json()) as { ok?: boolean; active?: boolean }
+    if (json.ok !== true && json.active !== true) return false
+    return serverProActive()
+  } catch {
+    return false
+  }
+}
+
+async function unlockProIfServerAgrees(
+  transactionId: string,
+  purchaseToken?: string | null,
+): Promise<boolean> {
+  const claimed = await claimProOnServer(transactionId, purchaseToken)
+  if (!claimed) {
+    setProUnlocked(false)
+    return false
+  }
+  setProUnlocked(true)
+  return true
 }
 
 async function clearProOnServer(): Promise<void> {
@@ -43,9 +81,11 @@ function transactionIdFromPurchase(purchase: {
   id?: string | null
   purchaseToken?: string | null
 }): string {
-  return String(
-    purchase.transactionId || purchase.id || purchase.purchaseToken || `local-${Date.now()}`,
-  )
+  return String(purchase.transactionId || purchase.id || purchase.purchaseToken || '')
+}
+
+function purchaseTokenFromPurchase(purchase: { purchaseToken?: string | null }): string | null {
+  return purchase.purchaseToken ? String(purchase.purchaseToken) : null
 }
 
 export type IapResult =
@@ -191,8 +231,17 @@ export async function purchasePro(): Promise<IapResult> {
       } catch {
         /* still claim on server */
       }
-      await claimProOnServer(tx)
-      setProUnlocked(true)
+      const unlocked = await unlockProIfServerAgrees(
+        tx,
+        purchaseTokenFromPurchase(purchase as { purchaseToken?: string }),
+      )
+      if (!unlocked) {
+        finish({
+          ok: false,
+          reason: 'Purchase received, but the server could not verify Pro. Try Restore.',
+        })
+        return
+      }
       finish({ ok: true, source: 'purchase' })
     })
     const unsubErr = iap.purchaseErrorListener((err) => {
@@ -251,8 +300,13 @@ export async function restorePro(): Promise<IapResult> {
     const active = await iap.getActiveSubscriptions([PRO_MONTHLY_SKU])
     if (active?.length) {
       const first = active[0] as { transactionId?: string; id?: string }
-      await claimProOnServer(transactionIdFromPurchase(first))
-      setProUnlocked(true)
+      const unlocked = await unlockProIfServerAgrees(
+        transactionIdFromPurchase(first),
+        purchaseTokenFromPurchase(first as { purchaseToken?: string }),
+      )
+      if (!unlocked) {
+        return { ok: false, reason: 'Could not verify Pro with the server.' }
+      }
       return { ok: true, source: 'active' }
     }
   } catch {
@@ -272,8 +326,13 @@ export async function restorePro(): Promise<IapResult> {
       } catch {
         /* ignore */
       }
-      await claimProOnServer(transactionIdFromPurchase(hit as { transactionId?: string }))
-      setProUnlocked(true)
+      const unlocked = await unlockProIfServerAgrees(
+        transactionIdFromPurchase(hit as { transactionId?: string; purchaseToken?: string }),
+        purchaseTokenFromPurchase(hit as { purchaseToken?: string }),
+      )
+      if (!unlocked) {
+        return { ok: false, reason: 'Could not verify Pro with the server.' }
+      }
       return { ok: true, source: 'restore' }
     }
   } catch (e) {
@@ -291,12 +350,19 @@ export async function syncProEntitlement(): Promise<void> {
   if (Platform.OS === 'web') return
   try {
     const result = await restorePro()
-    if (result.ok) return
+    if (result.ok) {
+      const active = await serverProActive()
+      setProUnlocked(active)
+      return
+    }
     // Only revoke when the store explicitly says there is no purchase.
     // Keep local Pro on transient / offline failures.
     if (/No Pro purchase found/i.test(result.reason)) {
       setProUnlocked(false)
       await clearProOnServer()
+    } else {
+      const active = await serverProActive()
+      if (!active) setProUnlocked(false)
     }
   } catch {
     /* ignore — offline; do not clear Pro */

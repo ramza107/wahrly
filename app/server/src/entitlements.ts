@@ -22,6 +22,27 @@ export async function getProEntitlement(userId: string): Promise<ProEntitlement 
   return memory.get(userId) || null
 }
 
+/** Another account already holds this store transaction. */
+export async function findUserByTransactionId(transactionId: string): Promise<string | null> {
+  for (const row of memory.values()) {
+    if (row.transactionId === transactionId && row.active) return row.userId
+  }
+  try {
+    const sb = await getSupabaseAdmin()
+    if (!sb) return null
+    const { data, error } = await sb
+      .from('pro_entitlements')
+      .select('user_id')
+      .eq('transaction_id', transactionId)
+      .eq('active', true)
+      .maybeSingle()
+    if (error || !data) return null
+    return String(data.user_id)
+  } catch {
+    return null
+  }
+}
+
 /** True when the user has an active, non-expired Pro entitlement. */
 export async function userHasActivePro(userId: string): Promise<boolean> {
   const row = await getProEntitlement(userId)

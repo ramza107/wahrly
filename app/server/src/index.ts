@@ -32,10 +32,17 @@ import { buildYesterdayNews, NEWS_INTERESTS } from './news/yesterday.js'
 import { assertUserMatch, requireAuth } from './auth.js'
 import {
   clearProEntitlement,
+  findUserByTransactionId,
   PRO_MONTHLY_SKU,
   upsertProEntitlement,
   userHasActivePro,
 } from './entitlements.js'
+import {
+  allowUnverifiedClaim,
+  storeVerifyConfigured,
+  verifyStorePurchase,
+} from './storeVerify.js'
+import { assertOAuthStateSecret } from './google/oauth.js'
 
 dotenv.config({ path: new URL('../../.env', import.meta.url).pathname })
 dotenv.config()
@@ -266,9 +273,38 @@ app.get('/health', (_req, res) => {
   })
 })
 
+const publicHits = new Map<string, { n: number; reset: number }>()
+
+function hitLimit(userId: string, maxPerMin: number): boolean {
+  const now = Date.now()
+  const prev = publicHits.get(userId)
+  if (!prev || prev.reset < now) {
+    publicHits.set(userId, { n: 1, reset: now + 60_000 })
+    return false
+  }
+  prev.n += 1
+  return prev.n > maxPerMin
+}
+
+async function requireProUser(req: express.Request, res: express.Response): Promise<string | null> {
+  const userId = req.authUser!.id
+  const pro = await userHasActivePro(userId)
+  if (!pro) {
+    res.status(402).json({ error: 'Wahrly Pro required', code: 'pro_required' })
+    return null
+  }
+  if (hitLimit(userId, 40)) {
+    res.status(429).json({ error: 'Too many requests — wait a minute' })
+    return null
+  }
+  return userId
+}
+
 /** Yesterday’s headlines for selected interest filters (RSS, no API key). */
-app.get('/api/news/yesterday', async (req, res) => {
+app.get('/api/news/yesterday', requireAuth, async (req, res) => {
   try {
+    const userId = await requireProUser(req, res)
+    if (!userId) return
     const interestsRaw = String(req.query.interests || '')
       .split(',')
       .map((s) => s.trim())
@@ -290,13 +326,17 @@ app.get('/api/news/yesterday', async (req, res) => {
   }
 })
 
-app.get('/api/news/interests', (_req, res) => {
+app.get('/api/news/interests', requireAuth, async (req, res) => {
+  const userId = await requireProUser(req, res)
+  if (!userId) return
   res.json({ interests: NEWS_INTERESTS })
 })
 
 /** Live / delayed market quotes for Invest (Pro) — Yahoo + Coinbase, no API key. */
-app.get('/api/invest/quotes', async (req, res) => {
+app.get('/api/invest/quotes', requireAuth, async (req, res) => {
   try {
+    const userId = await requireProUser(req, res)
+    if (!userId) return
     const symbols = String(req.query.symbols || '')
       .split(',')
       .map((s) => s.trim())
@@ -323,8 +363,10 @@ app.get('/api/invest/quotes', async (req, res) => {
 })
 
 /** Symbol / name search for Invest editor (gold → GC=F, apple → AAPL, …). */
-app.get('/api/invest/search', async (req, res) => {
+app.get('/api/invest/search', requireAuth, async (req, res) => {
   try {
+    const userId = await requireProUser(req, res)
+    if (!userId) return
     const q = String(req.query.q || req.query.query || '')
     const results = await searchInvest(q)
     return res.json({ results, query: q, generatedAt: new Date().toISOString() })
@@ -440,36 +482,60 @@ app.post('/api/google/disconnect', requireAuth, async (req, res) => {
   }
 })
 
-/** Claim / refresh Pro after a StoreKit / Play purchase (authenticated). */
+/** Claim / refresh Pro after a StoreKit / Play purchase (authenticated + store-verified). */
 app.post('/api/pro/claim', requireAuth, async (req, res) => {
   try {
     const userId = req.authUser!.id
     const productId = String(req.body?.product_id || '')
     const transactionId = String(req.body?.transaction_id || '') || null
+    const purchaseToken = String(req.body?.purchase_token || '') || null
     const source = String(req.body?.source || 'store')
     const platform = String(req.body?.platform || '')
     if (productId !== PRO_MONTHLY_SKU) {
       return res.status(400).json({ error: `product_id must be ${PRO_MONTHLY_SKU}` })
     }
-    // Without App Store Server API keys we still require auth + exact SKU + transaction id.
-    // Spoofing then needs a real Supabase session (no longer anonymous wallet drain).
     if (!transactionId || transactionId.length < 6) {
       return res.status(400).json({ error: 'transaction_id required' })
     }
-    const expiresAt = new Date(Date.now() + 35 * 24 * 3600_000).toISOString()
+
+    let verifiedTx = transactionId
+    let expiresAt: string | null = new Date(Date.now() + 35 * 24 * 3600_000).toISOString()
+    let verifiedSource = `${source}:${platform || 'unknown'}`
+
+    if (storeVerifyConfigured(platform || 'ios')) {
+      const verified = await verifyStorePurchase({
+        platform: platform || 'ios',
+        transactionId,
+        purchaseToken,
+      })
+      verifiedTx = verified.transactionId
+      expiresAt = verified.expiresAt
+      verifiedSource = `verified:${verified.environment}`
+    } else if (!allowUnverifiedClaim()) {
+      return res.status(503).json({
+        error: 'Store verification is not configured — Pro cannot be granted',
+        code: 'verify_unconfigured',
+      })
+    }
+
+    const owner = await findUserByTransactionId(verifiedTx)
+    if (owner && owner !== userId) {
+      return res.status(409).json({ error: 'This purchase is already linked to another account' })
+    }
+
     const row = await upsertProEntitlement({
       userId,
-      productId,
+      productId: PRO_MONTHLY_SKU,
       active: true,
-      source: `${source}:${platform || 'unknown'}`,
-      transactionId,
+      source: verifiedSource,
+      transactionId: verifiedTx,
       expiresAt,
     })
     return res.json({ ok: true, active: true, expires_at: row.expiresAt })
   } catch (error) {
-    return res.status(500).json({
-      error: error instanceof Error ? error.message : 'claim failed',
-    })
+    const msg = error instanceof Error ? error.message : 'claim failed'
+    const status = /not found|not Wahrly|expired|revoked|mismatch|not active/i.test(msg) ? 402 : 500
+    return res.status(status).json({ error: msg })
   }
 })
 
@@ -745,6 +811,13 @@ app.post('/api/ai/chat', requireAuth, async (req, res) => {
     })
   }
 })
+
+try {
+  assertOAuthStateSecret()
+} catch (e) {
+  console.error(e instanceof Error ? e.message : e)
+  process.exit(1)
+}
 
 app.listen(Port, '0.0.0.0', () => {
   const provider = resolveProvider()

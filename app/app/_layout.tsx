@@ -230,7 +230,7 @@ function RootLayout() {
         return
       }
       import('../lib/spaceSync')
-        .then((m) => m.pushUserSpace())
+        .then((m) => m.scheduleSpacePush())
         .catch(() => undefined)
     })
     return unsub

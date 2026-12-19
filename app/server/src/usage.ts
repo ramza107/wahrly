@@ -78,7 +78,13 @@ async function getFromDb(userId: string, kind: Kind, day: string): Promise<numbe
 async function saveToDb(userId: string, kind: Kind, day: string, count: number): Promise<void> {
   const sb = await getSupabaseAdmin()
   if (!sb) return
-  const patch =
+  const patch: {
+    user_id: string
+    day: string
+    chat_count?: number
+    voice_count?: number
+    updated_at: string
+  } =
     kind === 'chat'
       ? { user_id: userId, day, chat_count: count, updated_at: new Date().toISOString() }
       : { user_id: userId, day, voice_count: count, updated_at: new Date().toISOString() }

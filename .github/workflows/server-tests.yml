@@ -25,3 +25,4 @@ jobs:
           cache-dependency-path: app/server/package-lock.json
       - run: npm ci
       - run: npm test
+      - run: npm run typecheck

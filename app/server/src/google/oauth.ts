@@ -42,13 +42,24 @@ export function resolveAppReturnUrl(client: 'web' | 'native' = 'web') {
   return getAppReturnUrl().replace(/\/?$/, '/')
 }
 
-function oauthStateSecret() {
+export function oauthStateSecretConfigured(): boolean {
   const secret = process.env.OAUTH_STATE_SECRET || process.env.GOOGLE_CLIENT_SECRET || ''
-  if (!secret || secret.includes('your-google')) {
-    // Dev-only fallback — production must set GOOGLE_CLIENT_SECRET / OAUTH_STATE_SECRET.
-    return 'wahrly-dev-oauth'
+  return Boolean(secret && !secret.includes('your-google') && secret !== 'wahrly-dev-oauth')
+}
+
+export function assertOAuthStateSecret(): void {
+  if (oauthStateSecretConfigured()) return
+  if (process.env.NODE_ENV === 'production') {
+    throw new Error('OAUTH_STATE_SECRET or GOOGLE_CLIENT_SECRET is required in production')
   }
-  return secret
+}
+
+function oauthStateSecret() {
+  assertOAuthStateSecret()
+  const secret = process.env.OAUTH_STATE_SECRET || process.env.GOOGLE_CLIENT_SECRET || ''
+  if (oauthStateSecretConfigured()) return secret
+  // Local/dev only — never used when NODE_ENV=production.
+  return 'wahrly-dev-oauth'
 }
 
 function safeEqualB64(a: string, b: string): boolean {
