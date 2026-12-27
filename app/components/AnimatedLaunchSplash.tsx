@@ -23,8 +23,7 @@ type Props = {
 }
 
 /**
- * Calm brand launch — mist glass art with a slow settle, soft light sweep,
- * and a thin progress hairline. No bouncing dots / radar rings.
+ * Brand launch — teal mist field, mark + wordmark, slow settle and a light sweep.
  */
 export function AnimatedLaunchSplash({ ready, onFinished }: Props) {
   const enter = useSharedValue(0)
@@ -34,17 +33,17 @@ export function AnimatedLaunchSplash({ ready, onFinished }: Props) {
   const exit = useSharedValue(1)
 
   useEffect(() => {
-    enter.value = withTiming(1, { duration: 1400, easing: Easing.out(Easing.cubic) })
-    drift.value = withTiming(1, { duration: 5200, easing: Easing.inOut(Easing.sin) })
+    enter.value = withTiming(1, { duration: 1200, easing: Easing.out(Easing.cubic) })
+    drift.value = withTiming(1, { duration: 4800, easing: Easing.inOut(Easing.sin) })
     shimmer.value = withDelay(
-      700,
+      600,
       withRepeat(
-        withTiming(1, { duration: 2800, easing: Easing.inOut(Easing.quad) }),
+        withTiming(1, { duration: 2600, easing: Easing.inOut(Easing.quad) }),
         -1,
         false,
       ),
     )
-    progress.value = withTiming(0.72, { duration: 2400, easing: Easing.out(Easing.cubic) })
+    progress.value = withTiming(0.72, { duration: 2200, easing: Easing.out(Easing.cubic) })
     return () => {
       cancelAnimation(drift)
       cancelAnimation(shimmer)
@@ -55,51 +54,44 @@ export function AnimatedLaunchSplash({ ready, onFinished }: Props) {
     if (!ready) return
     progress.value = withTiming(1, { duration: 420, easing: Easing.out(Easing.cubic) })
     const t = setTimeout(() => {
-      exit.value = withTiming(0, { duration: 680, easing: Easing.inOut(Easing.cubic) }, (finished) => {
+      exit.value = withTiming(0, { duration: 640, easing: Easing.inOut(Easing.cubic) }, (finished) => {
         if (finished && onFinished) runOnJS(onFinished)()
       })
-    }, 380)
+    }, 360)
     return () => clearTimeout(t)
   }, [ready, exit, onFinished, progress])
 
   const sceneStyle = useAnimatedStyle(() => {
-    const scale = interpolate(enter.value, [0, 1], [1.06, 1]) + interpolate(drift.value, [0, 1], [0, 0.025])
-    const ty = interpolate(drift.value, [0, 1], [0, -10])
+    const scale = interpolate(enter.value, [0, 1], [1.04, 1]) + interpolate(drift.value, [0, 1], [0, 0.018])
     return {
-      opacity: interpolate(enter.value, [0, 0.2, 1], [0, 1, 1]) * exit.value,
-      transform: [{ scale }, { translateY: ty }],
+      opacity: interpolate(enter.value, [0, 0.18, 1], [0, 1, 1]) * exit.value,
+      transform: [{ scale }],
     }
   })
-
-  const veilStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(enter.value, [0, 1], [0.35, 0]) * exit.value,
-  }))
 
   const shimmerStyle = useAnimatedStyle(() => {
     const x = interpolate(shimmer.value, [0, 1], [-SCREEN_W * 0.6, SCREEN_W * 0.85])
     return {
-      opacity: interpolate(enter.value, [0.5, 1], [0, 0.55]) * exit.value,
-      transform: [{ translateX: x }, { rotate: '-18deg' }],
+      opacity: interpolate(enter.value, [0.45, 1], [0, 0.35]) * exit.value,
+      transform: [{ translateX: x }, { rotate: '-16deg' }],
     }
   })
 
   const barWrapStyle = useAnimatedStyle(() => ({
-    opacity: interpolate(enter.value, [0.55, 1], [0, 1]) * exit.value,
+    opacity: interpolate(enter.value, [0.5, 1], [0, 1]) * exit.value,
   }))
 
   const barFillStyle = useAnimatedStyle(() => ({
-    width: 148 * Math.max(0.08, progress.value),
+    width: 132 * Math.max(0.08, progress.value),
   }))
 
   return (
     <View style={styles.root} pointerEvents="none">
       <Animated.View style={[styles.scene, sceneStyle]}>
-        {/* cover (not stretch) — asset is portrait; crop on shorter phones, never squash the orb */}
         <Image source={ART} style={styles.art} resizeMode="cover" accessibilityIgnoresInvertColors />
-        <Animated.View style={[styles.veil, veilStyle]} />
         <Animated.View style={[styles.shimmerSweep, shimmerStyle]}>
           <LinearGradient
-            colors={['transparent', 'rgba(255,255,255,0.18)', 'transparent']}
+            colors={['transparent', 'rgba(255,255,255,0.16)', 'transparent']}
             start={{ x: 0, y: 0.5 }}
             end={{ x: 1, y: 0.5 }}
             style={StyleSheet.absoluteFillObject}
@@ -119,7 +111,7 @@ export function AnimatedLaunchSplash({ ready, onFinished }: Props) {
 const styles = StyleSheet.create({
   root: {
     ...StyleSheet.absoluteFillObject,
-    backgroundColor: '#6E868C',
+    backgroundColor: '#0F6E66',
     zIndex: 100,
     overflow: 'hidden',
   },
@@ -128,13 +120,8 @@ const styles = StyleSheet.create({
   },
   art: {
     ...StyleSheet.absoluteFillObject,
-    // Explicit dimensions + cover keep the glass orb circular across aspect ratios.
     width: '100%',
     height: '100%',
-  },
-  veil: {
-    ...StyleSheet.absoluteFillObject,
-    backgroundColor: '#0F2A32',
   },
   shimmerSweep: {
     position: 'absolute',
@@ -148,19 +135,17 @@ const styles = StyleSheet.create({
     right: 0,
     bottom: '11%',
     alignItems: 'center',
-    paddingHorizontal: 72,
   },
   barTrack: {
-    width: '100%',
-    maxWidth: 148,
+    width: 132,
     height: 2,
     borderRadius: 2,
-    backgroundColor: 'rgba(15, 42, 50, 0.14)',
+    backgroundColor: 'rgba(247, 251, 250, 0.22)',
     overflow: 'hidden',
   },
   barFill: {
     height: '100%',
     borderRadius: 2,
-    backgroundColor: 'rgba(15, 42, 50, 0.42)',
+    backgroundColor: 'rgba(247, 251, 250, 0.78)',
   },
 })
