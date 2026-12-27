@@ -159,7 +159,7 @@ for (const rel of ['assets/icon.png', 'assets/splash-icon.png', 'assets/adaptive
   assertTealBrandAsset(rel)
 }
 
-// Full-bleed mist launch art (animated splash) — not a teal-corner icon.
+// Full-bleed teal mist launch art (animated splash) — not a teal-corner icon.
 const launchSplash = 'assets/splash/launch-mist-glass.png'
 const launchPath = path.join(root, launchSplash)
 if (!fs.existsSync(launchPath)) {
